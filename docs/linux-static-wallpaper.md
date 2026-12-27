@@ -122,7 +122,7 @@ All backends receive a pre-rendered PNG path produced by `wust_core::render_wall
      - `hyprpaper` v0.8+ replaced its text Unix socket with **Hyprwire** protocol v2 at `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.hyprpaper.sock`.
      - Current `hyprctl hyprpaper` supports **only** `wallpaper "<monitor>,<path>[,<fit_mode>]"` (`cover`, `contain`, `fit`/`stretch`, `tile`; empty `<monitor>` applies as wildcard fallback) and `listactive`. The older `preload`, `unload`, and `reload` IPC commands were removed and return `"invalid hyprpaper request"`.
      - `hyprpaper` disables IPC when `HYPRLAND_INSTANCE_SIGNATURE` is unset.
-   - Invoke `hyprctl hyprpaper wallpaper ",<path>,cover"` to avoid C++ Hyprwire FFI coupling.
+   - Invoke `hyprctl hyprpaper wallpaper "<monitor>,<path>,cover"` for each enabled monitor returned by `hyprctl monitors -j`, then send the wildcard `,<path>,cover` fallback (avoids C++ Hyprwire FFI coupling). Confirmed live on `hyprpaper v0.8.5`: sending only `,<path>,cover` does not override an existing per-monitor entry (e.g., `eDP-1`).
    - If `hyprpaper` reports an unpreloaded image (older distro packages pre-0.8), optionally fall back once to `preload` -> `wallpaper` -> `unload unused`.
    - If `.hyprpaper.sock` is unavailable, fall back to the `wlroots` backend (`awww`/`swww`) if running.
 2. **Other wlroots Wayland (`awww` / `swww`):**
@@ -284,23 +284,46 @@ Sequenced checklist for follow-up PRs once maintainer review settles the open de
 
 ### Milestone 1 — Platform boundary and repo cleanup (no Windows regression)
 - [ ] Resolve `LICENSE-MIT` (restore missing liability disclaimer) and update `README.md:79`.
-- [ ] Add minimal static-wallpaper platform boundary (Option A in `wust-core` or Option B in `wust-app`).
-- [ ] Move `wust-platform-windows` to `[target.'cfg(windows)'.dependencies]` in `apps/wust-app/Cargo.toml` and remove `#[cfg(not(windows))]` runtime stubs.
-- [ ] Cache `primary_display_size()` outside `WustApp::draw_preview()` (`apps/wust-app/src/app.rs:1265`) and neutralize Windows-only Settings copy (`apps/wust-app/src/app.rs:1920`).
-- [ ] Centralize platform data/cache path resolution in `wust-storage`.
-- [ ] Add `cargo clippy --workspace --all-targets -- -D warnings` to the `windows` CI job and fix stale Explorer-recovery notes (`docs/architecture.md:84`, `AGENTS.md:40`) plus duplicated bullets in `docs/development.md:57-60`.
+- [x] Add minimal static-wallpaper platform boundary (`StaticWallpaperBackend` + `WallpaperPlatformError` in `wust-core`, pending maintainer sign-off vs `wust-app`-only dispatch).
+- [x] Move `wust-platform-windows` to `[target.'cfg(windows)'.dependencies]` in `apps/wust-app/Cargo.toml` and remove `#[cfg(not(windows))]` runtime stubs.
+- [x] Cache `primary_display_size()` outside `WustApp::draw_preview()` (`apps/wust-app/src/app.rs:1265`) and neutralize Windows-only Settings copy (`apps/wust-app/src/app.rs:1920`).
+- [x] Centralize platform data/cache path resolution in `wust-storage`.
+- [x] Add `cargo clippy --workspace --all-targets -- -D warnings` to the `windows` CI job.
+- [ ] Fix stale Explorer-recovery notes (`docs/architecture.md:84`, `AGENTS.md:40`) and duplicated bullets in `docs/development.md:57-60`.
 
 ### Milestone 2 — Active static wallpaper persistence (`wust-storage`)
-- [ ] Add `#[serde(default)] active_static_entry_id: Option<Uuid>` to `LibraryManifest`, `LibraryStore::set_active_static_entry()`, and clear it in `LibraryStore::remove()`.
-- [ ] Persist the active entry on successful Apply in `WustApp::apply_wallpaper()`.
-- [ ] Add manifest compatibility, round-trip, and removal regression tests.
+- [x] Add `#[serde(default)] active_static_entry_id: Option<Uuid>` to `LibraryManifest`, `LibraryStore::set_active_static_entry()`, and clear it in `LibraryStore::remove()`.
+- [x] Persist the active entry on successful Apply in `WustApp::apply_wallpaper()`.
+- [x] Add manifest compatibility, round-trip, and removal regression tests.
 
 ### Milestone 3 — `crates/wust-platform-linux` implementation
-- [ ] Implement session detection (`session.rs`), display resolution parsers (`display.rs`), and atomic hashed PNG cache with pruning (`lib.rs`).
-- [ ] Implement backends: Hyprland (`hyprctl hyprpaper` v0.8+ / pre-0.8 fallback), wlroots (`awww`/`swww`), KDE Plasma (`plasma-apply-wallpaperimage` / `qdbus6`/`qdbus` fallback), GNOME (`gsettings` light + dark), and classic X11 (`xwallpaper` / `feh --no-fehbg`).
-- [ ] Add headless unit tests covering session matrix, parser fixtures, argv/URI encoding, and cache pruning.
+- [x] Implement session detection (`session.rs`), display resolution parsers (`display.rs`), and atomic hashed PNG cache with pruning (`lib.rs`).
+- [x] Implement backends: Hyprland (`hyprctl hyprpaper` v0.8+ / pre-0.8 fallback), wlroots (`awww`/`swww`), KDE Plasma (`plasma-apply-wallpaperimage` / `qdbus6`/`qdbus` fallback), GNOME (`gsettings` light + dark), and classic X11 (`xwallpaper` / `feh --no-fehbg`).
+- [x] Add headless unit tests covering session matrix, parser fixtures, argv/URI encoding, and cache pruning.
 
 ### Milestone 4 — Headless `--restore` and cross-session acceptance
-- [ ] Parse `--restore` in `apps/wust-app/src/main.rs` before `eframe::run_native` with bounded startup retry.
+- [x] Parse `--restore` in `apps/wust-app/src/main.rs` before `eframe::run_native` with bounded startup retry.
 - [ ] Document XDG Autostart `.desktop`, Hyprland `exec-once`, and `systemd --user` oneshot usage.
-- [ ] Execute the Linux manual acceptance matrix (Hyprland, KDE Plasma Wayland/X11, GNOME Wayland/X11, classic X11, cross-session switch) and Windows static/live regression check.
+- [ ] Complete live acceptance across remaining sessions (KDE Plasma Wayland/X11, GNOME Wayland/X11, classic X11) and Windows static/live regression check.
+
+## 9. Local development verification record
+
+Verified locally on branch `feat/linux-static-wallpaper` (unpushed):
+
+- **Distro:** `Debian GNU/Linux forky/sid` (`ID=debian`, `VERSION_CODENAME=forky`)
+- **Kernel:** `7.3.9+deb14-amd64`
+- **Toolchain:** `rustc 1.99.1`, `cargo 1.99.1`
+- **Session tested live:** Wayland — `DESKTOP_SESSION=hyprland-uwsm` (`uwsm 0.27.3`), `Hyprland 0.57.2` (commit `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`), `hyprpaper v0.8.5`, monitor `eDP-1` (`1920x1080`)
+- **Installed but not live-tested in this session:** `plasma-apply-wallpaperimage`, `kscreen-doctor` (note: `kscreen-doctor --version` aborted outside a Plasma session), `qdbus6`, `gsettings`, `xrandr`
+- **Not installed on this host:** `awww`, `swww`, `qdbus`, `gdctl`, `feh`, `xwallpaper`
+- **Automated checks passed:**
+  - `cargo fmt --all -- --check`
+  - `cargo test --workspace --offline` (49 passed, 0 failed, 1 ignored benchmark: `wust-app` 2, `wust-core` 15, `wust-media` 2, `wust-platform-linux` 9, `wust-storage` 21)
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`
+  - `cargo check --workspace --all-targets --offline`
+- **Live `hyprland-uwsm` verification passed:**
+  - `wust-app --restore` rendered a valid `1920x1080` PNG to `$XDG_CACHE_HOME/wust/rendered/wallpaper-<hash>.png` and `hyprctl hyprpaper listactive` updated `eDP-1` to that path.
+  - Re-running after changing `focal_point.zoom` (`1.0` -> `1.5`) produced a new hashed PNG, pruned the previous file, and updated `hyprctl hyprpaper listactive` to the new path.
+  - `--help` and empty-manifest `--restore` both exited `0`.
+  - Original wallpaper was restored after the test.
+- **Not yet live-tested (do not claim verified):** KDE Plasma (Wayland/X11), GNOME (Wayland/X11), `awww`/`swww`, classic X11 (`xwallpaper`/`feh`), and Windows runtime/CI.
