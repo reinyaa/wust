@@ -560,6 +560,7 @@ pub struct WustApp {
     active_page: AppPage,
     pending_image: Option<PendingImageLoad>,
     pending_apply: Option<PendingApply>,
+    pending_display_size: Option<Receiver<Option<(u32, u32)>>>,
     cached_display_size: (u32, u32),
     live_media_path: Option<PathBuf>,
     live_status: String,
@@ -603,6 +604,7 @@ impl Default for WustApp {
             active_page: AppPage::Wallpaper,
             pending_image: None,
             pending_apply: None,
+            pending_display_size: None,
             cached_display_size: (1920, 1080),
             live_media_path: None,
             live_status: "Choose animated media from the Library.".to_owned(),
@@ -829,15 +831,31 @@ impl WustApp {
 
     fn initialize_library(&mut self) {
         self.library_initialized = true;
-        if let Some(size) = crate::platform::primary_display_size() {
-            self.cached_display_size = size;
-        }
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::platform::primary_display_size());
+        });
+        self.pending_display_size = Some(receiver);
         match LibraryStore::open(wust_storage::default_data_dir()) {
             Ok(store) => {
                 self.library = Some(store);
                 self.refresh_library();
             }
             Err(error) => self.status = format!("Could not open wallpaper library: {error}"),
+        }
+    }
+
+    fn poll_pending_display_size(&mut self, context: &egui::Context) {
+        let Some(receiver) = self.pending_display_size.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Some(size)) => self.cached_display_size = size,
+            Ok(None) | Err(TryRecvError::Disconnected) => {}
+            Err(TryRecvError::Empty) => {
+                self.pending_display_size = Some(receiver);
+                context.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
     }
 
@@ -1442,6 +1460,7 @@ impl eframe::App for WustApp {
         if self.active_page == AppPage::Library {
             self.load_missing_thumbnails(context);
         }
+        self.poll_pending_display_size(context);
         self.poll_pending_image(context);
         self.poll_pending_apply(context);
         #[cfg(windows)]

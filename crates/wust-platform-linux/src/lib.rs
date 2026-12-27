@@ -54,21 +54,20 @@ pub fn apply_static_wallpaper_with_placement(
         .map_err(|failure| WallpaperPlatformError::Backend(failure.into_message()))
 }
 
-/// Applies a static wallpaper with bounded retries for early-login startup races.
-pub fn apply_static_wallpaper_with_retry(
-    source: &Path,
-    placement: WallpaperPlacement,
-    focal: FocalPoint,
+fn retry_backend_op<T, F>(
     max_attempts: usize,
     retry_delay: Duration,
-) -> Result<PathBuf, WallpaperPlatformError> {
+    mut op: F,
+) -> Result<T, BackendFailure>
+where
+    F: FnMut() -> Result<T, BackendFailure>,
+{
     let attempts = max_attempts.max(1);
-    let env = SessionEnv::from_process();
     let mut last_failure = None;
 
     for attempt in 1..=attempts {
-        match apply_with_env(source, placement, focal, &env) {
-            Ok(path) => return Ok(path),
+        match op() {
+            Ok(value) => return Ok(value),
             Err(failure) => {
                 let should_retry = failure.is_transient() && attempt < attempts;
                 last_failure = Some(failure);
@@ -81,11 +80,23 @@ pub fn apply_static_wallpaper_with_retry(
         }
     }
 
-    Err(WallpaperPlatformError::Backend(
-        last_failure
-            .map(BackendFailure::into_message)
-            .unwrap_or_else(|| "Wallpaper apply failed.".to_owned()),
-    ))
+    Err(last_failure
+        .unwrap_or_else(|| BackendFailure::Permanent("Wallpaper apply failed.".to_owned())))
+}
+
+/// Applies a static wallpaper with bounded retries for early-login startup races.
+pub fn apply_static_wallpaper_with_retry(
+    source: &Path,
+    placement: WallpaperPlacement,
+    focal: FocalPoint,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> Result<PathBuf, WallpaperPlatformError> {
+    let env = SessionEnv::from_process();
+    retry_backend_op(max_attempts, retry_delay, || {
+        apply_with_env(source, placement, focal, &env)
+    })
+    .map_err(|failure| WallpaperPlatformError::Backend(failure.into_message()))
 }
 
 fn apply_with_env(
@@ -350,5 +361,90 @@ DP-1 connected primary 2560x1440+1920+0
         cache::prune_old_rendered(path_b.parent().unwrap(), &path_b);
         assert!(!path_a.exists());
         assert!(path_b.is_file());
+    }
+
+    #[test]
+    fn parses_gdctl_show_output_primary_rotated_and_fallback() {
+        let output = "\
+Monitors:
+├── Monitor DP-1 (Dell Inc. 23\")
+│   └── Current mode
+│       └── 1920x1080@60.000
+└── Monitor eDP-1 (Built-in Display)
+    └── Current mode
+        └── 2560x1600@60.004
+
+Logical monitors:
+├── Logical monitor #1
+│   ├── Position: 0, 0
+│   ├── Scale: 1.0
+│   ├── Transform: normal
+│   ├── Primary: no
+│   └── Monitors:
+│       └── DP-1 (1920x1080@60.000)
+└── Logical monitor #2
+    ├── Position: 1920, 0
+    ├── Scale: 1.0
+    ├── Transform: 90
+    ├── Primary: yes
+    └── Monitors:
+        └── eDP-1 (2560x1600@60.004)
+";
+        assert_eq!(display::parse_gdctl_show_output(output), Some((1600, 2560)));
+
+        let monitor_only = "\
+Monitors:
+└── Monitor eDP-1 (Built-in Display)
+    └── Current mode
+        └── 1920x1200@60.000
+";
+        assert_eq!(
+            display::parse_gdctl_show_output(monitor_only),
+            Some((1920, 1200))
+        );
+        assert_eq!(display::parse_gdctl_show_output("no monitors"), None);
+    }
+
+    #[test]
+    fn kde_evaluate_script_sets_plugin_image_fill_mode_and_reloads() {
+        let script = backends::kde::kde_evaluate_script(
+            "/home/user/.cache/wust/rendered/wallpaper-abc.png",
+            WallpaperPlacement::Fit,
+        );
+        assert!(script.contains("org.kde.image"));
+        assert!(script.contains("file:///home/user/.cache/wust/rendered/wallpaper-abc.png"));
+        assert!(script.contains("writeConfig('FillMode', 1)"));
+        assert!(script.contains("reloadConfig()"));
+    }
+
+    #[test]
+    fn retry_backend_op_retries_only_transient_failures() {
+        let mut attempts = 0usize;
+        let recovered = retry_backend_op(4, Duration::ZERO, || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(BackendFailure::Transient("not ready".to_owned()))
+            } else {
+                Ok("applied")
+            }
+        });
+        assert_eq!(recovered, Ok("applied"));
+        assert_eq!(attempts, 3);
+
+        let mut perm_attempts = 0usize;
+        let perm = retry_backend_op(4, Duration::ZERO, || {
+            perm_attempts += 1;
+            Err::<(), _>(BackendFailure::Permanent("invalid image".to_owned()))
+        });
+        assert!(perm.is_err());
+        assert_eq!(perm_attempts, 1);
+
+        let mut not_found_attempts = 0usize;
+        let not_found = retry_backend_op(4, Duration::ZERO, || {
+            not_found_attempts += 1;
+            Err::<(), _>(BackendFailure::NotFound("missing tool".to_owned()))
+        });
+        assert!(not_found.is_err());
+        assert_eq!(not_found_attempts, 1);
     }
 }

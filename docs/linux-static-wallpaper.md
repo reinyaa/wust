@@ -209,10 +209,48 @@ Parse `--restore` in `apps/wust-app/src/main.rs` using `std::env::args_os()` (no
 
 ### Login integration without per-DE scripts
 
-Invoke the same binary directly via standard session autostart mechanisms (no generated shell glue scripts):
+Invoke the same binary directly via standard session autostart mechanisms (no generated shell glue scripts). Enable **one** mechanism per session so `--restore` does not race with itself.
 
-- Desktop environments (KDE, GNOME, XDG-compliant sessions): one XDG Autostart `.desktop` entry running `wust-app --restore`.
-- User-configured compositors/WMs: e.g., `exec-once = wust-app --restore` in Hyprland, or a user `systemd --user` oneshot unit if preferred by packaging.
+**XDG Autostart** (`~/.config/autostart/wust-restore.desktop` — KDE Plasma, GNOME, and XDG-compliant sessions):
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Wust Wallpaper Restore
+Exec=wust-app --restore
+OnlyShowIn=KDE;GNOME;XFCE;
+NoDisplay=true
+```
+
+**`systemd --user` oneshot unit** (`~/.config/systemd/user/wust-restore.service` — recommended for `uwsm`-managed Wayland sessions, where `wayland-session@.target` maps to `graphical-session.target`):
+
+```ini
+[Unit]
+Description=Restore active Wust static wallpaper
+After=graphical-session.target
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env wust-app --restore
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+Enable with:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable wust-restore.service
+```
+
+**Hyprland config** (non-`uwsm` sessions, or if not using the `systemd --user` unit above):
+
+```ini
+exec-once = wust-app --restore
+```
 
 ## 5. Licensing blocker
 
@@ -289,7 +327,7 @@ Sequenced checklist for follow-up PRs once maintainer review settles the open de
 - [x] Cache `primary_display_size()` outside `WustApp::draw_preview()` (`apps/wust-app/src/app.rs:1265`) and neutralize Windows-only Settings copy (`apps/wust-app/src/app.rs:1920`).
 - [x] Centralize platform data/cache path resolution in `wust-storage`.
 - [x] Add `cargo clippy --workspace --all-targets -- -D warnings` to the `windows` CI job.
-- [ ] Fix stale Explorer-recovery notes (`docs/architecture.md:84`, `AGENTS.md:40`) and duplicated bullets in `docs/development.md:57-60`.
+- [x] Fix stale Explorer-recovery notes (`docs/architecture.md:84`, `AGENTS.md:40`) and duplicated bullets in `docs/development.md:57-60`.
 
 ### Milestone 2 — Active static wallpaper persistence (`wust-storage`)
 - [x] Add `#[serde(default)] active_static_entry_id: Option<Uuid>` to `LibraryManifest`, `LibraryStore::set_active_static_entry()`, and clear it in `LibraryStore::remove()`.
@@ -303,7 +341,7 @@ Sequenced checklist for follow-up PRs once maintainer review settles the open de
 
 ### Milestone 4 — Headless `--restore` and cross-session acceptance
 - [x] Parse `--restore` in `apps/wust-app/src/main.rs` before `eframe::run_native` with bounded startup retry.
-- [ ] Document XDG Autostart `.desktop`, Hyprland `exec-once`, and `systemd --user` oneshot usage.
+- [x] Document XDG Autostart `.desktop`, Hyprland `exec-once`, and `systemd --user` oneshot usage.
 - [ ] Complete live acceptance across remaining sessions (KDE Plasma Wayland/X11, GNOME Wayland/X11, classic X11) and Windows static/live regression check.
 
 ## 9. Local development verification record
@@ -318,7 +356,7 @@ Verified locally on branch `feat/linux-static-wallpaper` (unpushed):
 - **Not installed on this host:** `awww`, `swww`, `qdbus`, `gdctl`, `feh`, `xwallpaper`
 - **Automated checks passed:**
   - `cargo fmt --all -- --check`
-  - `cargo test --workspace --offline` (49 passed, 0 failed, 1 ignored benchmark: `wust-app` 2, `wust-core` 15, `wust-media` 2, `wust-platform-linux` 9, `wust-storage` 21)
+  - `cargo test --workspace --offline` (54 passed, 0 failed, 1 ignored benchmark: `wust-app` 4, `wust-core` 15, `wust-media` 2, `wust-platform-linux` 12, `wust-storage` 21)
   - `cargo clippy --workspace --all-targets --offline -- -D warnings`
   - `cargo check --workspace --all-targets --offline`
 - **Live `hyprland-uwsm` verification passed:**

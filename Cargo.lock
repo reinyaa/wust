@@ -4027,6 +4027,7 @@ dependencies = [
  "eframe",
  "image",
  "rfd",
+ "tempfile",
  "wust-core",
  "wust-media",
  "wust-platform-linux",

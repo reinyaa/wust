@@ -39,7 +39,11 @@ where
 }
 
 fn run_restore() -> Result<(), String> {
-    let store = wust_storage::LibraryStore::open(wust_storage::default_data_dir())
+    run_restore_in(wust_storage::default_data_dir())
+}
+
+fn run_restore_in(data_dir: std::path::PathBuf) -> Result<(), String> {
+    let store = wust_storage::LibraryStore::open(data_dir)
         .map_err(|error| format!("Could not open wallpaper library: {error}"))?;
     let Some(entry) = store
         .active_static_entry()
@@ -202,7 +206,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cli_args, CliAction};
+    use super::{parse_cli_args, run_restore_in, CliAction};
+    use image::{DynamicImage, ImageFormat};
+    use tempfile::tempdir;
+    use wust_storage::{ImportOutcome, LibraryStore};
 
     #[test]
     fn parses_supported_cli_flags() {
@@ -211,5 +218,34 @@ mod tests {
         assert_eq!(parse_cli_args(["--help"]), Ok(CliAction::Help));
         assert_eq!(parse_cli_args(["-h"]), Ok(CliAction::Help));
         assert!(parse_cli_args(["--bogus"]).is_err());
+    }
+
+    #[test]
+    fn restore_exits_cleanly_when_no_active_entry_is_configured() {
+        let temp = tempdir().unwrap();
+        assert_eq!(run_restore_in(temp.path().join("wust")), Ok(()));
+    }
+
+    #[test]
+    fn restore_reports_error_when_active_image_file_is_missing() {
+        let temp = tempdir().unwrap();
+        let data_dir = temp.path().join("wust");
+        let source = temp.path().join("wall.png");
+        DynamicImage::new_rgb8(8, 8)
+            .save_with_format(&source, ImageFormat::Png)
+            .unwrap();
+
+        let store = LibraryStore::open(&data_dir).unwrap();
+        let ImportOutcome::Imported(entry) = store.import_file(&source).unwrap() else {
+            panic!("expected import");
+        };
+        assert!(store.set_active_static_entry(Some(entry.id)).unwrap());
+        let managed = store
+            .resolve_existing_managed_file("library", &entry.image_path)
+            .unwrap();
+        std::fs::remove_file(managed).unwrap();
+
+        let err = run_restore_in(data_dir).unwrap_err();
+        assert!(err.contains("missing"), "unexpected error: {err}");
     }
 }

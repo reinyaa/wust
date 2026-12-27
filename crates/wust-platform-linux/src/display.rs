@@ -106,6 +106,109 @@ pub fn parse_kscreen_doctor_json(json: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// Parses `gdctl show` output (GNOME/Mutter), preferring the primary logical monitor
+/// and swapping dimensions for 90/270-degree transforms.
+pub fn parse_gdctl_show_output(stdout: &str) -> Option<(u32, u32)> {
+    fn parse_mode_dims(line: &str) -> Option<(u32, u32)> {
+        let candidate = line
+            .rsplit_once('(')
+            .map(|(_, rest)| rest.trim_end_matches(')'))
+            .unwrap_or(line);
+        let token = candidate
+            .split(|ch: char| {
+                ch.is_whitespace() || ch == '@' || ch == '└' || ch == '├' || ch == '│' || ch == '─'
+            })
+            .find(|part| part.contains('x'))?;
+        let (w_str, h_str) = token.split_once('x')?;
+        let width: u32 = w_str.parse().ok()?;
+        let height: u32 = h_str.parse().ok()?;
+        (width > 0 && height > 0).then_some((width, height))
+    }
+
+    let mut in_logical = false;
+    let mut in_monitors = false;
+    let mut primary = false;
+    let mut swap = false;
+    let mut current_dims: Option<(u32, u32)> = None;
+    let mut first_logical: Option<(u32, u32)> = None;
+    let mut fallback_monitor: Option<(u32, u32)> = None;
+    let mut in_current_mode = false;
+
+    let flush_logical = |primary: bool,
+                         swap: bool,
+                         dims: Option<(u32, u32)>,
+                         first: &mut Option<(u32, u32)>|
+     -> Option<(u32, u32)> {
+        let (w, h) = dims?;
+        let resolved = if swap { (h, w) } else { (w, h) };
+        if primary {
+            return Some(resolved);
+        }
+        if first.is_none() {
+            *first = Some(resolved);
+        }
+        None
+    };
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("Monitors:") {
+            in_monitors = true;
+            in_logical = false;
+            in_current_mode = false;
+            continue;
+        }
+        if line.starts_with("Logical monitors:") {
+            in_logical = true;
+            in_monitors = false;
+            in_current_mode = false;
+            continue;
+        }
+
+        if in_logical {
+            if line.contains("Logical monitor #") {
+                if let Some(found) = flush_logical(primary, swap, current_dims, &mut first_logical)
+                {
+                    return Some(found);
+                }
+                primary = false;
+                swap = false;
+                current_dims = None;
+                continue;
+            }
+            if let Some(value) = line.split_once("Primary:").map(|(_, v)| v.trim()) {
+                primary = value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true");
+            } else if let Some(value) = line.split_once("Transform:").map(|(_, v)| v.trim()) {
+                let lower = value.to_ascii_lowercase();
+                swap = lower.contains("90") || lower.contains("270");
+            } else if current_dims.is_none() && line.contains('@') && line.contains('(') {
+                current_dims = parse_mode_dims(line);
+            }
+        } else if in_monitors {
+            if line.contains("Current mode") {
+                in_current_mode = true;
+                continue;
+            }
+            if in_current_mode {
+                if let Some(dims) = parse_mode_dims(line) {
+                    if fallback_monitor.is_none() {
+                        fallback_monitor = Some(dims);
+                    }
+                    in_current_mode = false;
+                }
+            }
+        }
+    }
+
+    if in_logical {
+        if let Some(found) = flush_logical(primary, swap, current_dims, &mut first_logical) {
+            return Some(found);
+        }
+    }
+
+    first_logical.or(fallback_monitor)
+}
+
 /// Parses `xrandr --current` output, preferring the primary connected output's active mode.
 pub fn parse_xrandr_output(stdout: &str) -> Option<(u32, u32)> {
     let mut in_connected = false;
@@ -164,7 +267,14 @@ pub fn query_primary_display_size(session: DesktopSession, env: &SessionEnv) -> 
                 }
             }
         }
-        DesktopSession::Gnome | DesktopSession::WlrootsWayland | DesktopSession::X11 => {}
+        DesktopSession::Gnome => {
+            if let Some(stdout) = command_stdout("gdctl", &["show"]) {
+                if let Some(size) = parse_gdctl_show_output(&stdout) {
+                    return Some(size);
+                }
+            }
+        }
+        DesktopSession::WlrootsWayland | DesktopSession::X11 => {}
     }
 
     if env.has_x11() {
